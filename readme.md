@@ -90,19 +90,15 @@ aws s3 cp --no-sign-request s3://grid-partner-share/mesh/fixtures/Manchester.3tz
 node tests/benchmark-manchester.mjs Manchester.3tz /path/to/previous-clipper /path/to/current-clipper
 ```
 
-The runner checks the SHA-256, then clips the unchanged archive to the same [downtown polygon](tests/fixtures/manchester-nh-downtown.geojson) with both binaries. It verifies identical retained tile paths and unchanged payload bytes. Median times measure local clipping, not the download or S3 range reads. This comparison runs on each integration build without credentials. Select **manchester** on a manual CI run to use the pre-fix baseline (`396bfff`) and skip the live GPM sample.
+The runner checks the SHA-256, then clips the unchanged archive to the same [downtown polygon](tests/fixtures/manchester-nh-downtown.geojson) with both binaries. It verifies identical retained tile paths and unchanged payload bytes. Median times measure local clipping, not the download or S3 range reads. This comparison runs on each integration build without credentials. Select **manchester** on a manual CI run to use the pre-fix baseline (`396bfff`).
 
-### Optional hosted GPM payload check
+### Optional local GPM payload check
 
-Trusted pushes to `main` and manual builds can sample Maxar's Port Canaveral GPM v1.2 evaluation tileset (Cesium ion asset `2772481`, [provider credit and demo](https://github.com/CesiumGS/cesium/blob/main/packages/sandcastle/gallery/3d-tiles-nga-gpm-visualization/main.js)). Configure an asset-scoped, read-only `CESIUM_ION_TOKEN` repository secret. PRs do not receive it; unconfigured builds skip the live check. No asset is committed, cached, uploaded, or mirrored.
-
-The check finds one explicit GLB or b3dm containing `NGA_gpm_local`, logs its SHA-256 to identify upstream changes, and places its bytes in two synthetic region-bounded tiles. Both binaries must drop the outside reference and payload and preserve the inside payload byte-for-byte. This tests metadata preservation, not positional accuracy. Timings include CLI startup and local clipping, not the network or validation; they are not a city-scale throughput measurement. To run locally with the token in the environment:
+The hosted Maxar sample is unavailable, so CI does not run this check. To verify that both binaries preserve the retained payload byte-for-byte and drop the outside tile, supply a local GPM-bearing GLB or b3dm:
 
 ```bash
-node tests/benchmark-gpm.mjs /path/to/previous-clipper /path/to/current-clipper
+GPM_SAMPLE_FILE=/path/to/sample.glb node tests/benchmark-gpm.mjs /path/to/previous-clipper /path/to/current-clipper
 ```
-
-For offline harness validation, set `GPM_SAMPLE_FILE` to a local GPM-bearing GLB or b3dm instead.
 
 ## 💻 Usage
 
