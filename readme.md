@@ -79,6 +79,18 @@ cargo build --release --locked --example region_pruning
 node tests/benchmark-region-pruning.mjs /path/to/previous/target/release/examples/region_pruning target/release/examples/region_pruning
 ```
 
+### Optional hosted GPM payload check
+
+Trusted pushes to `main` and manual builds can sample Maxar's Port Canaveral GPM v1.2 evaluation tileset (Cesium ion asset `2772481`, [provider credit and demo](https://github.com/CesiumGS/cesium/blob/main/packages/sandcastle/gallery/3d-tiles-nga-gpm-visualization/main.js)). Configure an asset-scoped, read-only `CESIUM_ION_TOKEN` repository secret. PRs do not receive it; unconfigured builds skip the live check. No asset is committed, cached, uploaded, or mirrored.
+
+The check finds one explicit GLB or b3dm containing `NGA_gpm_local`, logs its SHA-256 to identify upstream changes, and places its bytes in two synthetic region-bounded tiles. Both binaries must drop the outside reference and payload and preserve the inside payload byte-for-byte. This tests metadata preservation, not positional accuracy. Timings include CLI startup and local clipping, not the network or validation; they are not a city-scale throughput measurement. To run locally with the token in the environment:
+
+```bash
+node tests/benchmark-gpm.mjs /path/to/previous-clipper /path/to/current-clipper
+```
+
+For offline harness validation, set `GPM_SAMPLE_FILE` to a local GPM-bearing GLB or b3dm instead.
+
 ## 💻 Usage
 
 ```text

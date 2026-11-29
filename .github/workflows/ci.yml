@@ -111,6 +111,17 @@ jobs:
           cargo build --locked --release --example region_pruning
           node tests/benchmark-region-pruning.mjs "$RUNNER_TEMP/previous-target/release/examples/region_pruning" target/release/examples/region_pruning
 
+      - name: Check hosted Maxar GPM sample (trusted builds only)
+        if: github.event_name != 'pull_request'
+        env:
+          CESIUM_ION_TOKEN: ${{ secrets.CESIUM_ION_TOKEN }}
+        run: |
+          if [[ -z "$CESIUM_ION_TOKEN" ]]; then
+            echo 'Maxar GPM evaluation skipped: no CESIUM_ION_TOKEN configured.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            node tests/benchmark-gpm.mjs "$RUNNER_TEMP/previous-target/release/s3-3tz-clipper" target/release/s3-3tz-clipper
+          fi
+
       - name: Prepare revision-pinned Paris splat fixture
         run: node tests/fixtures/prepare-martyrs.mjs --large --output-dir "$RUNNER_TEMP/perf-fixtures"
 
