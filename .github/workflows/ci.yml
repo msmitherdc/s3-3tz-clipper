@@ -5,7 +5,12 @@ on:
     branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
-  workflow_dispatch: # Allows manual triggering from the GitHub UI
+  workflow_dispatch:
+    inputs:
+      manchester:
+        description: Test the private Manchester OSM Buildings export instead of the live GPM sample
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -111,8 +116,19 @@ jobs:
           cargo build --locked --release --example region_pruning
           node tests/benchmark-region-pruning.mjs "$RUNNER_TEMP/previous-target/release/examples/region_pruning" target/release/examples/region_pruning
 
+      - name: Benchmark Manchester ion archive 366425
+        if: github.event_name == 'workflow_dispatch' && inputs.manchester
+        env:
+          CESIUM_ION_TOKEN: ${{ secrets.CESIUM_ION_TOKEN }}
+        run: |
+          archive="$RUNNER_TEMP/manchester.zip"
+          trap 'rm -f "$archive"' EXIT
+          curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' --max-time 300 \
+            --oauth2-bearer "$CESIUM_ION_TOKEN" https://api.cesium.com/v1/archives/366425/download -o "$archive"
+          node tests/benchmark-manchester.mjs "$archive" "$RUNNER_TEMP/previous-target/release/s3-3tz-clipper" target/release/s3-3tz-clipper | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Check hosted Maxar GPM sample (trusted builds only)
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && !inputs.manchester
         env:
           CESIUM_ION_TOKEN: ${{ secrets.CESIUM_ION_TOKEN }}
         run: |

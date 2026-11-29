@@ -1,0 +1,7 @@
+{
+  "name": "Manchester, New Hampshire - OSM Buildings benchmark",
+  "assetIds": [96188],
+  "type": "CLIP_LATITUDE_LONGITUDE_RECTANGLE",
+  "format": "TILESET",
+  "clipRegion": [-1.2477533355432662, 0.7500552460445631, -1.2467759511621492, 0.7508057376229207]
+}

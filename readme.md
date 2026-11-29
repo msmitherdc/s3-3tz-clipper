@@ -79,6 +79,18 @@ cargo build --release --locked --example region_pruning
 node tests/benchmark-region-pruning.mjs /path/to/previous/target/release/examples/region_pruning target/release/examples/region_pruning
 ```
 
+### Optional Manchester, New Hampshire fixture (Cesium OSM Buildings)
+
+A statewide clip exceeds ion's [25 km² Asset Depot limit](https://cesium.com/learn/ion/rest-api/#archive-clip-requirements). The [Manchester export request](tests/fixtures/manchester-nh-ion-request.json) selects about 21.8 km² around downtown from asset `96188` (© OpenStreetMap contributors). In ion **Clips → Create clip**, select Cesium OSM Buildings, choose **3D Tiles**, and set the rectangle west/south/east/north to `-71.491, 42.975, -71.435, 43.018` degrees. Alternatively, the JSON is a request body for `POST https://api.cesium.com/v1/archives` (radians, requires `archives:write`). Submit only once; it consumes clip quota. The read-only CI token is not used.
+
+Use the existing [archive 366425](https://api.cesium.com/v1/archives/366425/download) instead of creating another export. Select **manchester** on a manual CI run with an ion token authorized for `archives:read`, or download the completed ZIP privately and run locally:
+
+```bash
+node tests/benchmark-manchester.mjs /path/to/manchester.zip /path/to/previous-clipper /path/to/current-clipper
+```
+
+The runner packages the export as an indexed `.3tz`, clips the same [downtown polygon](tests/fixtures/manchester-nh-downtown.geojson) with both binaries, verifies identical retained tile paths and unchanged payload bytes, and reports median local clipping times. It does not publish the downloaded archive or outputs.
+
 ### Optional hosted GPM payload check
 
 Trusted pushes to `main` and manual builds can sample Maxar's Port Canaveral GPM v1.2 evaluation tileset (Cesium ion asset `2772481`, [provider credit and demo](https://github.com/CesiumGS/cesium/blob/main/packages/sandcastle/gallery/3d-tiles-nga-gpm-visualization/main.js)). Configure an asset-scoped, read-only `CESIUM_ION_TOKEN` repository secret. PRs do not receive it; unconfigured builds skip the live check. No asset is committed, cached, uploaded, or mirrored.
