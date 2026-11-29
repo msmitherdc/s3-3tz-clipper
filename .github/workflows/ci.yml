@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       manchester:
-        description: Test the private Manchester OSM Buildings export instead of the live GPM sample
+        description: Compare Manchester against the pre-fix revision and skip the live GPM sample
         type: boolean
         default: false
 
@@ -117,11 +117,9 @@ jobs:
           node tests/benchmark-region-pruning.mjs "$RUNNER_TEMP/previous-target/release/examples/region_pruning" target/release/examples/region_pruning
 
       - name: Benchmark Manchester S3 fixture
-        if: github.event_name == 'workflow_dispatch' && inputs.manchester
         env:
-          FIXTURE_URL: ${{ secrets.MANCHESTER_FIXTURE_URL }}
+          FIXTURE_URL: https://grid-partner-share.s3.amazonaws.com/mesh/fixtures/Manchester.3tz
         run: |
-          : "${FIXTURE_URL:?Set MANCHESTER_FIXTURE_URL to a fresh presigned S3 GET URL}"
           archive="$RUNNER_TEMP/Manchester.3tz"
           trap 'rm -f "$archive"' EXIT
           curl --silent --show-error --fail --proto '=https' --max-time 300 "$FIXTURE_URL" -o "$archive"

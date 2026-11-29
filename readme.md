@@ -79,18 +79,18 @@ cargo build --release --locked --example region_pruning
 node tests/benchmark-region-pruning.mjs /path/to/previous/target/release/examples/region_pruning target/release/examples/region_pruning
 ```
 
-### Optional Manchester, New Hampshire fixture (Cesium OSM Buildings)
+### Manchester, New Hampshire fixture (Cesium OSM Buildings)
 
 A statewide clip exceeds ion's [25 km² Asset Depot limit](https://cesium.com/learn/ion/rest-api/#archive-clip-requirements). The [Manchester export request](tests/fixtures/manchester-nh-ion-request.json) selects about 21.8 km² around downtown from asset `96188` (© OpenStreetMap contributors). In ion **Clips → Create clip**, select Cesium OSM Buildings, choose **3D Tiles**, and set the rectangle west/south/east/north to `-71.491, 42.975, -71.435, 43.018` degrees. Alternatively, the JSON is a request body for `POST https://api.cesium.com/v1/archives` (radians, requires `archives:write`). Submit only once; it consumes clip quota. The read-only CI token is not used.
 
-The indexed Zstandard fixture from ion archive `366425` is at `s3://grid-partner-share/mesh/fixtures/Manchester.3tz`. With read access, download it once:
+The indexed Zstandard fixture from ion archive `366425` is at `s3://grid-partner-share/mesh/fixtures/Manchester.3tz`. Download it anonymously:
 
 ```bash
-aws s3 cp s3://grid-partner-share/mesh/fixtures/Manchester.3tz Manchester.3tz
+aws s3 cp --no-sign-request s3://grid-partner-share/mesh/fixtures/Manchester.3tz Manchester.3tz
 node tests/benchmark-manchester.mjs Manchester.3tz /path/to/previous-clipper /path/to/current-clipper
 ```
 
-The runner checks the SHA-256, then clips the unchanged archive to the same [downtown polygon](tests/fixtures/manchester-nh-downtown.geojson) with both binaries. It verifies identical retained tile paths and unchanged payload bytes. Median times measure local clipping, not the download or S3 range reads. For a manual CI run, set `MANCHESTER_FIXTURE_URL` to a fresh presigned HTTPS GET URL for this object and select **manchester**. No ion token or public bucket access is required.
+The runner checks the SHA-256, then clips the unchanged archive to the same [downtown polygon](tests/fixtures/manchester-nh-downtown.geojson) with both binaries. It verifies identical retained tile paths and unchanged payload bytes. Median times measure local clipping, not the download or S3 range reads. This comparison runs on each integration build without credentials. Select **manchester** on a manual CI run to use the pre-fix baseline (`396bfff`) and skip the live GPM sample.
 
 ### Optional hosted GPM payload check
 
