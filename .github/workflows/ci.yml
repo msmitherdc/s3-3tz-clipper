@@ -104,7 +104,7 @@ jobs:
           node-version: '24'
 
       - name: Prepare revision-pinned Paris splat fixture
-        run: node tests/fixtures/prepare-martyrs.mjs --output-dir "$RUNNER_TEMP/perf-fixtures"
+        run: node tests/fixtures/prepare-martyrs.mjs --large --output-dir "$RUNNER_TEMP/perf-fixtures"
 
       - name: Benchmark Paris Gaussian-splat clipping
-        run: node tests/benchmark-martyrs.mjs "$RUNNER_TEMP/perf-fixtures/martyrs.3tz" "$RUNNER_TEMP/previous-target/release/s3-3tz-clipper" target/release/s3-3tz-clipper
+        run: node tests/benchmark-martyrs.mjs "$RUNNER_TEMP/perf-fixtures/martyrs-4x.3tz" "$RUNNER_TEMP/previous-target/release/s3-3tz-clipper" target/release/s3-3tz-clipper 3080

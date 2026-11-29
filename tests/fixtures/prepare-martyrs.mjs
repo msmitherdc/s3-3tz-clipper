@@ -11,7 +11,10 @@ import { crc32 } from 'node:zlib';
 
 const revision = '16930fb4bfad4acd668bb0cb4d79b59aa89692a5';
 const source = `https://raw.githubusercontent.com/graffkevin/isard-data/${revision}/splats/martyrs/`;
-const { values } = parseArgs({ options: { 'output-dir': { type: 'string', default: 'target/perf-fixtures' } } });
+const { values } = parseArgs({ options: {
+  'output-dir': { type: 'string', default: 'target/perf-fixtures' },
+  'large': { type: 'boolean', default: false },
+} });
 const destination = values['output-dir'];
 const indexName = '@3dtilesIndex1@';
 const digest = (algorithm, data) => createHash(algorithm).update(data).digest();
@@ -132,6 +135,33 @@ try {
   copyFileSync(new URL('./martyrs.NOTICE.txt', import.meta.url), join(destination, 'martyrs.NOTICE.txt'));
   renameSync(path, join(destination, 'martyrs.3tz'));
   console.log(`${sha}  ${destination}/martyrs.3tz`);
+  if (values.large) {
+    // Distinct paths force distinct fetch, compression and index operations, even for identical bytes.
+    const large = JSON.parse(manifest);
+    const { boundingVolume, geometricError, refine, transform } = large.root;
+    const children = [];
+    const payloads = [];
+    for (let i = 0; i < 4; i++) {
+      const prefix = `copy-${i}/`;
+      const root = structuredClone(large.root);
+      delete root.transform;
+      function prefixUris(tile) {
+        if (tile.content) tile.content.uri = prefix + tile.content.uri;
+        for (const child of tile.children ?? []) prefixUris(child);
+      }
+      prefixUris(root);
+      children.push(root);
+      for (const [name, bytes] of entries.slice(1)) payloads.push([prefix + name, bytes]);
+    }
+    large.root = { boundingVolume, geometricError, refine, transform, children };
+    const expanded = [['tileset.json', Buffer.from(JSON.stringify(large))], ...payloads];
+    const largePath = join(stage, 'martyrs-4x.3tz');
+    writeFileSync(largePath, pack(expanded));
+    const largeSha = verify(largePath, expanded);
+    assert.equal(largeSha, 'd094aa6f83ead4a59d452ab1963482b2e2d7874fcfd345374969e82decd8325d');
+    renameSync(largePath, join(destination, 'martyrs-4x.3tz'));
+    console.log(`${largeSha}  ${destination}/martyrs-4x.3tz`);
+  }
 } finally {
   rmSync(stage, { recursive: true, force: true });
 }

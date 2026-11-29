@@ -11,3 +11,5 @@ Upstream converted the capture to 770 tiles with isard's splat-tiles, merged
 coarse levels of detail, and positioned it by hand. This fixture repackages
 the unmodified manifest and GLBs in a stored ZIP with a generated 3TZ index.
 No clipping, coordinate changes, or re-encoding were performed.
+The synthetic 4x workload groups four copies of the same tree under a new
+root and rewrites their payload paths. It does not extend the capture area.

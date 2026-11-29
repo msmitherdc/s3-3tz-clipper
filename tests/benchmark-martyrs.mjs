@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
-const [fixture, previous, current] = process.argv.slice(2).map(path => resolve(path));
-if (!current) throw new Error('Usage: node tests/benchmark-martyrs.mjs FIXTURE PREVIOUS_BINARY CURRENT_BINARY');
+const [fixture, previous, current] = process.argv.slice(2, 5).map(path => resolve(path));
+const expectedTiles = Number(process.argv[5] ?? 770);
+if (!current || ![770, 3080].includes(expectedTiles)) throw new Error('Usage: node tests/benchmark-martyrs.mjs FIXTURE PREVIOUS_BINARY CURRENT_BINARY [770|3080]');
 const scratch = mkdtempSync(join(tmpdir(), 'martyrs-bench-'));
 const runs = [[], []];
 const labels = ['Previous', 'Current'];
@@ -31,7 +32,7 @@ try {
   const source = join(scratch, 'source');
   unpack(fixture, source);
   const paths = readdirSync(source, { recursive: true }).filter(p => p.endsWith('.glb')).sort();
-  assert.equal(paths.length, 770);
+  assert.equal(paths.length, expectedTiles);
   const manifest = JSON.parse(readFileSync(join(source, 'tileset.json')));
   const boundary = join(scratch, 'paris.geojson');
   writeFileSync(boundary, JSON.stringify({ type: 'Polygon', coordinates: [
@@ -61,7 +62,7 @@ try {
     }
   }
   const median = values => [...values].sort((a, b) => a - b)[1];
-  const summary = ['### Paris Martyrs local clipping (770 GLBs, 20 workers)', '',
+  const summary = [`### Paris Martyrs local clipping (${expectedTiles} GLBs, 20 workers)`, '',
     '| Version | Wall time (s), 3 runs | Median (s) |', '|---|---|---:|',
     ...runs.map((values, i) => `| ${labels[i]} | ${values.map(v => v.toFixed(3)).join(', ')} | ${median(values).toFixed(3)} |`),
     '', `Current / previous median: ${(median(runs[1]) / median(runs[0])).toFixed(3)}× (lower is faster).`, ''].join('\n');
