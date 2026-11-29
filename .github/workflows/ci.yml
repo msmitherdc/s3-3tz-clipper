@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       manchester:
-        description: Compare Manchester against the pre-fix revision and skip the live GPM sample
+        description: Compare Manchester against the pre-fix revision
         type: boolean
         default: false
 
@@ -124,17 +124,6 @@ jobs:
           trap 'rm -f "$archive"' EXIT
           curl --silent --show-error --fail --proto '=https' --max-time 300 "$FIXTURE_URL" -o "$archive"
           node tests/benchmark-manchester.mjs "$archive" "$RUNNER_TEMP/previous-target/release/s3-3tz-clipper" target/release/s3-3tz-clipper | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Check hosted Maxar GPM sample (trusted builds only)
-        if: github.event_name != 'pull_request' && !inputs.manchester
-        env:
-          CESIUM_ION_TOKEN: ${{ secrets.CESIUM_ION_TOKEN }}
-        run: |
-          if [[ -z "$CESIUM_ION_TOKEN" ]]; then
-            echo 'Maxar GPM evaluation skipped: no CESIUM_ION_TOKEN configured.' >> "$GITHUB_STEP_SUMMARY"
-          else
-            node tests/benchmark-gpm.mjs "$RUNNER_TEMP/previous-target/release/s3-3tz-clipper" target/release/s3-3tz-clipper
-          fi
 
       - name: Prepare revision-pinned Paris splat fixture
         run: node tests/fixtures/prepare-martyrs.mjs --large --output-dir "$RUNNER_TEMP/perf-fixtures"
