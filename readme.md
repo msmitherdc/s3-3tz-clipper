@@ -57,6 +57,53 @@ cargo zigbuild --release --target x86_64-unknown-linux-gnu
 
 ---
 
+## Performance CI
+
+Each integration CI build clips the [Paris Martyrs Gaussian-splat dataset](https://github.com/graffkevin/isard-data/tree/16930fb4bfad4acd668bb0cb4d79b59aa89692a5/splats/martyrs) with the previous and current release binaries on the same runner. The baseline is the PR base, the pre-push commit on `main`, or the first parent for a manual run. The [fixture notice](tests/fixtures/martyrs.NOTICE.txt) records attribution and repackaging terms.
+
+The benchmark uses a synthetic 4× local indexed `.3tz` (about 1 GB), a fixed Paris polygon and 20 workers. Four copies of the same tileset have distinct payload paths, so each invocation processes 3,080 GLBs rather than 770, without downloading more data or changing the geographic extent. Its box bounds are kept conservatively, so it measures full-archive clipping throughput, not spatial rejection or S3 latency. After one warm-up per binary, CI reports three alternating measurements and the median in the Actions summary. The dataset download and output checks are outside the timed interval. Timing is report-only; missing or changed GLBs, broken manifest references, or an unreadable archive fail the build.
+
+To reproduce with Node 24, `unzip`, and a Zstandard-capable `bsdtar` on `PATH`:
+
+```bash
+node tests/fixtures/prepare-martyrs.mjs --large
+node tests/benchmark-martyrs.mjs target/perf-fixtures/martyrs-4x.3tz /path/to/previous-clipper /path/to/current-clipper 3080
+```
+
+CI also isolates spatial pruning with Project PLATEAU's [2025 Okayama City, Kita Ward LOD2 building tileset](https://assets.cms.plateau.reearth.io/assets/85/287c2c-3aef-4d97-873f-ce323360dfda/33100_okayama-shi_city_2025_citygml_1_op_bldg_3dtiles_33101_kita-ku_lod2/tileset.json). It downloads only the SHA-256-pinned manifest. A rectangle from (133.90° E, 34.65° N) to (133.93° E, 34.68° N) keeps 317 of its 6,155 region-bounded tiles. The [driver](examples/region_pruning.rs) times only the production tileset filter, including disposal of pruned branches, not JSON parsing, input cloning, payload reads, or ZIP writing. Each invocation verifies both the filtered manifest references and the fetch list against the expected selection. After warm-up, six alternating pairs of 20-filter batches are reported without a timing threshold.
+
+To reproduce, build the same driver against both revisions (copy it into the baseline's `examples/` first), then run:
+
+```bash
+cargo build --release --locked --example region_pruning
+node tests/benchmark-region-pruning.mjs /path/to/previous/target/release/examples/region_pruning target/release/examples/region_pruning
+```
+
+### Manchester, New Hampshire fixture (Cesium OSM Buildings)
+
+A statewide clip exceeds ion's [25 km² Asset Depot limit](https://cesium.com/learn/ion/rest-api/#archive-clip-requirements). The [Manchester export request](tests/fixtures/manchester-nh-ion-request.json) selects about 21.8 km² around downtown from asset `96188` (© OpenStreetMap contributors). In ion **Clips → Create clip**, select Cesium OSM Buildings, choose **3D Tiles**, and set the rectangle west/south/east/north to `-71.491, 42.975, -71.435, 43.018` degrees. Alternatively, the JSON is a request body for `POST https://api.cesium.com/v1/archives` (radians, requires `archives:write`). Submit only once; it consumes clip quota. The read-only CI token is not used.
+
+The indexed Zstandard fixture from ion archive `366425` is at `s3://grid-partner-share/mesh/fixtures/Manchester.3tz`. Download it anonymously:
+
+```bash
+aws s3 cp --no-sign-request s3://grid-partner-share/mesh/fixtures/Manchester.3tz Manchester.3tz
+node tests/benchmark-manchester.mjs Manchester.3tz /path/to/previous-clipper /path/to/current-clipper
+```
+
+The runner checks the SHA-256, then clips the unchanged archive to the same [downtown polygon](tests/fixtures/manchester-nh-downtown.geojson) with both binaries. It verifies identical retained tile paths and unchanged payload bytes. Median times measure local clipping, not the download or S3 range reads. This comparison runs on each integration build without credentials. Select **manchester** on a manual CI run to use the pre-fix baseline (`396bfff`) and skip the live GPM sample.
+
+### Optional hosted GPM payload check
+
+Trusted pushes to `main` and manual builds can sample Maxar's Port Canaveral GPM v1.2 evaluation tileset (Cesium ion asset `2772481`, [provider credit and demo](https://github.com/CesiumGS/cesium/blob/main/packages/sandcastle/gallery/3d-tiles-nga-gpm-visualization/main.js)). Configure an asset-scoped, read-only `CESIUM_ION_TOKEN` repository secret. PRs do not receive it; unconfigured builds skip the live check. No asset is committed, cached, uploaded, or mirrored.
+
+The check finds one explicit GLB or b3dm containing `NGA_gpm_local`, logs its SHA-256 to identify upstream changes, and places its bytes in two synthetic region-bounded tiles. Both binaries must drop the outside reference and payload and preserve the inside payload byte-for-byte. This tests metadata preservation, not positional accuracy. Timings include CLI startup and local clipping, not the network or validation; they are not a city-scale throughput measurement. To run locally with the token in the environment:
+
+```bash
+node tests/benchmark-gpm.mjs /path/to/previous-clipper /path/to/current-clipper
+```
+
+For offline harness validation, set `GPM_SAMPLE_FILE` to a local GPM-bearing GLB or b3dm instead.
+
 ## 💻 Usage
 
 ```text
@@ -70,7 +117,7 @@ s3-3tz-clipper [OPTIONS] [--bucket <BUCKET> | --root <DIR>] (--key <KEY> | --pac
 | `-k`, `--key` | `<KEY>` | Full path to a single `.3tz`/`.slpk`/`.spk` archive within the bucket (do not start with `/`). Mutually exclusive with `--package`. |
 | `--package` | `<KEY>` | Full path to a *package* tileset.json - a bare (non-archive) JSON file whose `root.children` each reference their own separate archive via `content.uri` (as OWT/Vricon multi-content packages do). Every referenced archive is clipped independently and written under `--output` at the same relative path as its `content.uri`; the package's own tileset.json is rewritten alongside it with each surviving child's (and the root's) `region` shrunk to match. Mutually exclusive with `--key`. |
 | `-g`, `--geojson` | `<GEOJSON>` | Path to the GeoJSON boundary file, or **`-`** to read from `stdin`. |
-| `-o`, `--output` | `<OUTPUT>` | Output file path in `--key` mode, or output **directory** in `--package` mode. |
+| `-o`, `--output` | `<OUTPUT>` | Output file path in `--key` mode, or output **directory** in `--package` mode. A local archive or package manifest cannot be its own output, even via a symlink or hardlink. Each archive replaces its destination atomically after its index is finalized. A missing or unreadable root `tileset.json` fails the archive and leaves any existing destination intact; nested tilesets remain best effort. |
 | `-p`, `--progress` | | *(Optional)* Show an interactive progress bar. |
 | `-c`, `--concurrency` | `<NUM>` | *(Optional)* Max concurrent S3 downloads within a single archive's tile fetches. Defaults to `20`. |
 | `--archive-concurrency` | `<NUM>` | *(Optional, `--package` mode only)* Max archives clipped in parallel. Defaults to `4`. Each archive additionally uses up to `--concurrency` connections of its own, so total in-flight connections can reach `archive-concurrency * concurrency`. |

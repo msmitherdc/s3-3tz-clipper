@@ -69,7 +69,7 @@ struct Args {
     #[arg(long)] package: Option<String>,
     #[arg(short, long)] geojson: String,
     /// Output file path in single-archive (`--key`) mode, or output directory in package
-    /// (`--package`) mode.
+    /// (`--package`) mode. Cannot be the local input. Each archive is replaced atomically.
     #[arg(short, long)] output: String,
     #[arg(short, long)] progress: bool,
     /// Max concurrent S3 downloads *within* a single archive's tile fetches.
@@ -157,6 +157,22 @@ impl ObjectSource {
     /// Resolve a key to a local path. Used only by the `Local` variant.
     fn local_path(root: &std::path::Path, key: &str) -> std::path::PathBuf {
         root.join(key)
+    }
+
+    /// Reject in-place local clips, including symlink and hardlink aliases.
+    fn check_output(&self, key: &str, output: &Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        if let Self::Local(root) = self {
+            let destination = match same_file::Handle::from_path(output) {
+                Ok(handle) => handle,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(format!("Could not check output '{}': {}", output.display(), e).into()),
+            };
+            let input = Self::local_path(root, key);
+            if same_file::Handle::from_path(&input)? == destination {
+                return Err(format!("Output '{}' refers to input '{}' - choose a different output", output.display(), input.display()).into());
+            }
+        }
+        Ok(())
     }
 
     /// Human-readable location of `key`, for log messages.
@@ -477,7 +493,8 @@ fn decode_entry(
         8 => decompress_deflate(&raw, max_bytes)?,
         // Zstandard - what OWT/Vricon .3tz archives actually use for every entry.
         93 => decompress_zstd(&raw, max_bytes)?,
-        _ => raw,
+        0 => raw,
+        method => return Err(format!("Unsupported ZIP compression method: {}", method).into()),
     };
     if gunzip {
         decompress_gzip(&file_data, max_bytes)
@@ -532,11 +549,23 @@ async fn fetch_and_clip_3dtiles_json(
 
     let json_bytes = fetch_file_content(&client, &bucket, &key, entry, max_bytes).await?;
     let json_val: serde_json::Value = serde_json::from_slice(&json_bytes)?;
+    if json_path == "tileset.json" && !json_val.get("root").is_some_and(|root| root.is_object()) {
+        return Err("Missing or invalid root tile object".into());
+    }
 
     let mut local_uris = Vec::new();
     let clipped_json = clip::filter_tileset(json_val, &json_path, &polygon, &mut local_uris);
 
     Ok((json_path, clipped_json, local_uris))
+}
+
+/// Reap payload tasks in completion order until at most `remaining` occupy slots.
+async fn drain_fetches_to(tasks: &mut FuturesUnordered<tokio::task::JoinHandle<()>>, remaining: usize) {
+    while tasks.len() > remaining {
+        if let Some(Err(e)) = tasks.next().await {
+            eprintln!("[ERROR] Fetch task failed: {}", e);
+        }
+    }
 }
 
 /// Clip a single `.3tz`/`.slpk`/`.spk` archive (whichever `key` names) against
@@ -560,6 +589,7 @@ async fn clip_one_archive(
         return Err(format!("Unsupported file extension for '{}'. Please use .3tz, .slpk, or .spk", key).into());
     };
 
+    s3_client.check_output(key, output_path)?;
     if let Some(parent) = output_path.parent() {
         if !parent.as_os_str().is_empty() {
             tokio::fs::create_dir_all(parent).await?;
@@ -689,8 +719,13 @@ async fn clip_one_archive(
 
             let Some(joined) = active.next().await else { continue };
             match joined {
+                // Only the root task can run before any JSON has been processed.
+                Err(e) if processed_jsons.is_empty() => return Err(format!("Root tileset.json task for '{}' failed: {}", key, e).into()),
                 Err(join_err) => eprintln!("[ERROR] Tileset task failed: {}", join_err),
                 Ok((json_path, Err(e))) => {
+                    if json_path == "tileset.json" {
+                        return Err(format!("Failed to clip root tileset.json in '{}': {}", key, e).into());
+                    }
                     eprintln!("[ERROR] Failed to fetch and clip 3D Tiles JSON {}: {}", json_path, e);
                 }
                 Ok((_, Ok((path, clipped_json, local_uris)))) => {
@@ -738,24 +773,18 @@ async fn clip_one_archive(
 
         if is_i3s_17 {
             println!("Fetching and parsing I3S 1.7+ node pages (Parallel)...");
-            let mut fetch_tasks = FuturesUnordered::new();
-            let semaphore = Arc::new(Semaphore::new(concurrency));
-
-            for entry in archive_entries.iter().filter(node_doc_filter) {
-                let entry_clone = entry.clone();
+            let pages = archive_entries.iter().filter(node_doc_filter).cloned().map(|entry_clone| {
                 let client = s3_client.clone();
                 let bucket = bucket.to_string();
                 let key = key.to_string();
-                let sem = semaphore.clone();
 
-                fetch_tasks.push(tokio::spawn(async move {
-                    let _permit = sem.acquire().await.unwrap();
+                tokio::spawn(async move {
                     let bytes_res = fetch_file_content(&client, &bucket, &key, &entry_clone, max_entry_bytes).await;
                     (entry_clone, bytes_res)
-                }));
-            }
-
-            while let Some(res) = fetch_tasks.next().await {
+                })
+            });
+            let mut pages = futures::stream::iter(pages).buffer_unordered(concurrency);
+            while let Some(res) = pages.next().await {
                 let (entry, bytes_res) = res.unwrap();
                 let doc_filename = entry.filename.strip_suffix(".gz").unwrap_or(&entry.filename).to_string();
 
@@ -785,7 +814,7 @@ async fn clip_one_archive(
                                     doc_filename.clone()
                                 };
 
-                                let Some(mbs) = clip::parse_node_bounds(node_val) else { continue };
+                                let mbs = clip::parse_node_bounds(node_val);
 
                                 let mut children = Vec::new();
                                 if let Some(children_arr) = node_val.get("children").and_then(|c| c.as_array()) {
@@ -970,9 +999,8 @@ async fn clip_one_archive(
         bar.set_style(ProgressStyle::default_bar().template("{spinner:.green} [{elapsed_precise}] [{bar:40.cyan/blue}] {pos}/{len} ({percent}%) {msg}").unwrap());
         Some(Arc::new(bar))
     } else { None };
-    let semaphore = Arc::new(Semaphore::new(concurrency));
     let (tx, rx) = mpsc::channel::<DownloadedFile>(concurrency * 2);
-    let mut fetch_tasks = Vec::new();
+    let mut fetch_tasks = FuturesUnordered::new();
 
     let index_name = if archive_format == ArchiveFormat::Cesium3DTiles {
         "@3dtilesIndex1@"
@@ -986,12 +1014,13 @@ async fn clip_one_archive(
     // stalling the I/O completions of the fetches still in flight, exactly as the decode path
     // used to. The writer is inherently sequential either way; this just keeps it off the
     // reactor.
-    let writer_output_path = output_path.to_path_buf();
+    let output_dir = output_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_owned();
     let writer_pb = pb.clone();
-    let writer_handle = tokio::task::spawn_blocking(move || -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
+    let writer_handle = tokio::task::spawn_blocking(move || -> Result<_, Box<dyn std::error::Error + Send + Sync>> {
         let mut rx = rx;
-        let file = StdFile::create(&writer_output_path)?;
-        let mut zip_writer = ZipWriter::new(BufWriter::new(file));
+        let mut staged = tempfile::NamedTempFile::new_in(&output_dir)
+            .map_err(|e| format!("Could not stage output in '{}': {}", output_dir.display(), e))?;
+        let mut zip_writer = ZipWriter::new(BufWriter::new(staged.as_file_mut()));
         let mut written_count = 0usize;
 
         // Deliberately one entry per `blocking_recv`. Draining in batches via
@@ -1036,7 +1065,7 @@ async fn clip_one_archive(
         )?;
         zip_writer.write_all(&dummy_index)?;
         zip_writer.finish()?.flush()?;
-        Ok(written_count)
+        Ok((written_count, staged))
     });
 
     // Iterate the Central Directory directly rather than first materializing a
@@ -1047,6 +1076,8 @@ async fn clip_one_archive(
         let uncompressed_name = entry.filename.strip_suffix(".gz").unwrap_or(&entry.filename);
         if !keep_uris.contains(uncompressed_name) { continue; }
 
+        // Reserve room before allocating rewritten JSON. A blocked send still occupies its slot.
+        drain_fetches_to(&mut fetch_tasks, concurrency - 1).await;
         let original_was_gzipped = entry.filename.ends_with(".gz");
 
         if let Some(clipped_json) = processed_jsons.get(uncompressed_name) {
@@ -1092,10 +1123,8 @@ async fn clip_one_archive(
         let key_clone = key.to_string();
         let tx_clone = tx.clone();
         let pb_clone = pb.clone();
-        let semaphore_clone = semaphore.clone();
 
         fetch_tasks.push(tokio::spawn(async move {
-            let _permit = semaphore_clone.acquire_owned().await.unwrap();
             if let Some(ref bar) = pb_clone { bar.set_message(format!("Fetching {}", entry_clone.filename)); }
 
             // For an unmodified `.gz` entry the gzip stream is exactly what we want to write
@@ -1124,12 +1153,8 @@ async fn clip_one_archive(
     }
     // Every sender must be gone before the writer's `blocking_recv` loop can end.
     drop(tx);
-    for task in fetch_tasks {
-        if let Err(e) = task.await {
-            eprintln!("[ERROR] Fetch task failed: {}", e);
-        }
-    }
-    let written_count = writer_handle.await??;
+    drain_fetches_to(&mut fetch_tasks, 0).await;
+    let (written_count, mut staged) = writer_handle.await??;
 
     if let Some(ref bar) = pb { bar.finish_with_message("Done!"); }
     println!("Adding index to zipfile ({})...", key);
@@ -1137,9 +1162,14 @@ async fn clip_one_archive(
     // Reading back the finished archive's Central Directory and patching the index in place is
     // all synchronous file I/O over an archive that can be gigabytes - it belongs on the
     // blocking pool too, not on a runtime worker.
-    let finalize_path = output_path.to_path_buf();
+    let destination = output_path.to_owned();
     tokio::task::spawn_blocking(move || -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let mut final_archive = ZipArchive::new(StdFile::open(&finalize_path)?)?;
+        let mut final_archive = ZipArchive::new(staged.as_file_mut())?;
+        if archive_format == ArchiveFormat::Cesium3DTiles
+            && final_archive.index_for_name("tileset.json").is_none()
+            && final_archive.index_for_name("tileset.json.gz").is_none() {
+            return Err("Root tileset.json was not written".into());
+        }
 
         struct IndexRecord { md5hash: [u8; 16], offset: u64 }
         let mut tzindex: Vec<IndexRecord> = Vec::with_capacity(final_archive.len());
@@ -1172,7 +1202,7 @@ async fn clip_one_archive(
             .ok_or("Index payload offset not found")?;
         drop(final_archive);
 
-        let mut file = std::fs::OpenOptions::new().read(true).write(true).open(&finalize_path)?;
+        let file = staged.as_file_mut();
         file.seek(SeekFrom::Start(index_payload_offset))?;
         file.write_all(&bindex)?;
         // The CRC-32 must be patched in *both* places a compliant reader might check it: the
@@ -1187,6 +1217,7 @@ async fn clip_one_archive(
         file.seek(SeekFrom::Start(index_central_header_start + 16))?;
         file.write_all(&crc32.to_le_bytes())?;
         file.flush()?;
+        staged.persist(&destination).map_err(|e| format!("Could not publish '{}': {}", destination.display(), e))?;
         Ok(())
     })
     .await??;
@@ -1225,6 +1256,8 @@ async fn run_package(
     opts: ClipOptions,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let ClipOptions { archive_concurrency, debug, .. } = opts;
+    let output_tileset_path = output_dir.join(package_key.rsplit('/').next().unwrap());
+    s3_client.check_output(package_key, &output_tileset_path)?;
     println!("Fetching package tileset {}...", s3_client.describe(bucket, package_key));
     let package_bytes = s3_client.fetch_object(bucket, package_key).await?;
     let mut package_json: serde_json::Value = serde_json::from_slice(&package_bytes)?;
@@ -1386,12 +1419,17 @@ async fn run_package(
         }
     }
 
-    let output_name = match package_key.rfind('/') {
-        Some(i) => &package_key[i + 1..],
-        None => package_key,
-    };
-    let output_tileset_path = output_dir.join(output_name);
-    tokio::fs::write(&output_tileset_path, serde_json::to_vec_pretty(&package_json)?).await?;
+    let destination = output_tileset_path.clone();
+    let dir = output_dir.to_owned();
+    tokio::task::spawn_blocking(move || -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+        let mut writer = BufWriter::new(staged.as_file_mut());
+        serde_json::to_writer_pretty(&mut writer, &package_json)?;
+        writer.flush()?;
+        drop(writer);
+        staged.persist(&destination).map_err(|e| format!("Could not publish '{}': {}", destination.display(), e))?;
+        Ok(())
+    }).await??;
 
     println!(
         "Package clip complete: {} archive(s) kept, {} failed. Wrote {}",
@@ -1736,6 +1774,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn payload_slot_waits_for_send_but_not_for_earlier_task() {
+        let (tx, mut rx) = mpsc::channel(1);
+        tx.send(0).await.unwrap();
+        let (release, slow) = tokio::sync::oneshot::channel();
+        let mut tasks = FuturesUnordered::new();
+        tasks.push(tokio::spawn(async move { slow.await.unwrap() }));
+        tasks.push(tokio::spawn(async move { tx.send(1).await.unwrap() }));
+
+        // A full writer queue must backpressure admission, even for an already-built payload.
+        {
+            let slot = drain_fetches_to(&mut tasks, 1);
+            futures::pin_mut!(slot);
+            assert!(futures::poll!(slot.as_mut()).is_pending());
+            assert_eq!(rx.recv().await, Some(0));
+            tokio::time::timeout(std::time::Duration::from_secs(5), slot).await.unwrap();
+        }
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(rx.recv().await, Some(1));
+        release.send(()).unwrap();
+        drain_fetches_to(&mut tasks, 0).await;
+        assert!(tasks.is_empty());
+    }
+
     // --- helpers to build synthetic zip structures ---
 
     /// Build one Central Directory record. `sizes` = (compressed, uncompressed),
@@ -1934,6 +1996,13 @@ mod tests {
     }
 
     #[test]
+    fn decode_entry_rejects_unsupported_compression() {
+        // Compressed bytes must never pass through as if they were stored plaintext.
+        let error = decode_entry(vec![1, 2], 12, false, TEST_CAP).unwrap_err();
+        assert!(error.to_string().contains("Unsupported ZIP compression method: 12"));
+    }
+
+    #[test]
     fn decode_entry_honours_the_gunzip_flag() {
         // The `.gz` passthrough path relies on being able to stop after the zip layer, so a
         // gzip stream stored verbatim must come back out byte-identical.
@@ -2029,6 +2098,97 @@ mod tests {
         assert_eq!(fetch_raw_entry(&source, "", &key, &by_name("fat-extra.b3dm")).await.unwrap(), plain);
 
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    async fn clip_fixture(root: &Path, key: &str, output: &Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let polygon = geo::Rect::new((0., 0.), (1., 1.)).to_polygon();
+        let opts = ClipOptions { concurrency: 2, archive_concurrency: 1, progress: false, debug: false, max_entry_bytes: TEST_CAP };
+        clip_one_archive(Arc::new(ObjectSource::Local(root.to_owned())), "", key, output, Arc::new(polygon), opts).await
+    }
+
+    #[tokio::test]
+    async fn archive_rejects_local_input_aliases() {
+        let (root, key, _) = write_archive("aliases", &[("tileset.json", 0, vec![], br#"{"root":{}}"#.to_vec())]);
+        let input = root.join(&key);
+        let original = std::fs::read(&input).unwrap();
+        let hardlink = root.join("hardlink.3tz");
+        std::fs::hard_link(&input, &hardlink).unwrap();
+        let mut aliases = vec![input.clone(), hardlink];
+        #[cfg(unix)] {
+            let symlink = root.join("symlink.3tz");
+            std::os::unix::fs::symlink(&key, &symlink).unwrap();
+            aliases.push(symlink);
+        }
+        for alias in aliases.drain(..) {
+            let err = clip_fixture(&root, &key, &alias).await.unwrap_err();
+            assert!(err.to_string().contains("refers to input"), "{err}");
+            assert_eq!(std::fs::read(&alias).unwrap(), original);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn package_rejects_manifest_alias_before_clipping_children() {
+        let root = tempfile::tempdir_in(".").unwrap();
+        let output = root.path().join("out");
+        std::fs::create_dir(&output).unwrap();
+        let manifest = br#"{"root":{"children":[{"content":{"uri":"absent.3tz"}}]}}"#;
+        std::fs::write(root.path().join("tileset.json"), manifest).unwrap();
+        std::fs::hard_link(root.path().join("tileset.json"), output.join("tileset.json")).unwrap();
+        let source = Arc::new(ObjectSource::Local(root.path().to_owned()));
+        let polygon = Arc::new(geo::Rect::new((0., 0.), (1., 1.)).to_polygon());
+        let opts = ClipOptions { concurrency: 2, archive_concurrency: 1, progress: false, debug: false, max_entry_bytes: TEST_CAP };
+        let err = run_package(source, "", "tileset.json", &output, polygon, opts).await.unwrap_err();
+        assert!(err.to_string().contains("refers to input"), "{err}");
+        assert_eq!(std::fs::read(output.join("tileset.json")).unwrap(), manifest);
+    }
+
+    #[tokio::test]
+    async fn archive_root_failure_preserves_destination() {
+        for (tag, name, bytes) in [
+            ("missing-root", "other.json", "{}"),
+            ("invalid-root", "tileset.json", "not json"),
+            ("no-root-tile", "tileset.json", "{}"),
+        ] {
+            let (root, key, _) = write_archive(tag, &[(name, 0, vec![], bytes.as_bytes().to_vec())]);
+            let output = root.join("out.3tz");
+            std::fs::write(&output, b"previous").unwrap();
+            let err = clip_fixture(&root, &key, &output).await.unwrap_err();
+            assert!(err.to_string().contains("root tileset.json"), "{err}");
+            assert_eq!(std::fs::read(&output).unwrap(), b"previous");
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn archive_writer_failure_discards_staged_output() {
+        // Duplicate roots reach the writer, where the second start_file fails.
+        let file = ("tileset.json", 0, vec![], br#"{"root":{}}"#.to_vec());
+        let (root, key, _) = write_archive("writer-failure", &[file.clone(), file]);
+        let output = root.join("out.3tz");
+        std::fs::write(&output, b"previous").unwrap();
+        assert!(clip_fixture(&root, &key, &output).await.is_err());
+        assert_eq!(std::fs::read(&output).unwrap(), b"previous");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn archive_replaces_destination_despite_missing_nested_tileset() {
+        let (root, key, _) = write_archive("nested-failure", &[("tileset.json", 0, vec![], br#"{"root":{"content":{"uri":"missing.json"}}}"#.to_vec())]);
+        let output = root.join("out.3tz");
+        std::fs::write(&output, b"previous").unwrap();
+        let old = root.join("previous.3tz");
+        std::fs::hard_link(&output, &old).unwrap();
+        clip_fixture(&root, &key, &output).await.unwrap();
+        assert_eq!(std::fs::read(old).unwrap(), b"previous");
+        let mut archive = ZipArchive::new(StdFile::open(output).unwrap()).unwrap();
+        let offset = archive.by_name("tileset.json").unwrap().header_start();
+        let mut index = Vec::new();
+        archive.by_name("@3dtilesIndex1@").unwrap().read_to_end(&mut index).unwrap();
+        assert_eq!(index, [md5::compute(b"tileset.json").0.as_slice(), &offset.to_le_bytes()].concat());
+        drop(archive);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

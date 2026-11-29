@@ -228,7 +228,32 @@ echo "✅ SUCCESS: I3S 1.6 traversal descends without over-keeping!"
 echo "==========================================="
 
 echo "==========================================="
-echo "7. ZIP64: a single entry larger than 4 GiB"
+echo "7. I3S 1.7 node pages must retain descendants of a boundless root"
+echo "==========================================="
+python3 - <<'PYEOF'
+import json, zipfile
+with zipfile.ZipFile("i3s17_fixture.slpk", "w") as z:
+    z.writestr("3dSceneLayer.json", json.dumps({"store": {"rootNode": "./nodes/0"}}))
+    z.writestr("nodepages/0.json", json.dumps({"nodes": [
+        {"index": 0, "children": [1]}, {"index": 1, "mbs": [0.5, 0.5, 0, 50]}]}))
+    z.writestr("nodes/1/geometries/0.bin", b"leaf geometry")
+PYEOF
+$BINARY --key i3s17_fixture.slpk --geojson unit_clip.geojson --output clipped-i3s17.spk
+assert_zip_contains clipped-i3s17.spk 'nodes/1/geometries/0\.bin' "geometry below a boundless root"
+
+python3 - <<'PYEOF'
+from zipfile import ZipFile
+for archive in ("clipped-jacksonville.3tz", "clipped-jacksonville-local.3tz",
+                "clipped-montreal.spk", "clipped-i3s16.spk", "clipped-i3s17.spk"):
+    with ZipFile(archive) as z:
+        bad = z.testzip()
+        if bad is not None:
+            raise SystemExit(f"{archive}: CRC check failed for {bad}")
+    print(f"✔ {archive}: all entry CRCs verified")
+PYEOF
+
+echo "==========================================="
+echo "8. ZIP64: a single entry larger than 4 GiB"
 echo "==========================================="
 # Opt-in: this holds the whole decompressed entry in memory (~4.5 GiB RSS). Everything else in
 # this script runs in a few hundred MB, so it is off by default.

@@ -28,7 +28,7 @@ pub struct I3SNode {
     pub containing_doc: String,
     /// Minimum Bounding Sphere: [center_lon, center_lat, center_z, radius_meters].
     /// Derived from `mbs` (1.6) or `obb` (1.7+, approximated as a sphere).
-    pub mbs: [f64; 4],
+    pub mbs: Option<[f64; 4]>,
     pub children: Vec<ChildRef>,
 }
 
@@ -254,9 +254,6 @@ pub fn filter_i3s_scenelayer(
             }
         };
 
-        // --- Bounding sphere intersection test ---
-        let node_bbox = mbs_to_rect(&node.mbs);
-
         // Always enqueue children for traversal regardless of whether this node
         // intersects. The I3S LOD tree is NOT a strict spatial containment hierarchy —
         // a parent's MBS does not always tightly bound all its children's bounds, so
@@ -268,6 +265,8 @@ pub fn filter_i3s_scenelayer(
             }
         }
 
+        let Some(mbs) = &node.mbs else { continue };
+        let node_bbox = mbs_to_rect(mbs);
         // Fast AABB pre-check before the more expensive polygon intersection.
         if !polygon_bbox.intersects(&node_bbox) {
             continue;
@@ -388,11 +387,7 @@ fn filter_node(
     base_doc_path: &str,
     polygon: &Polygon<f64>,
     keep_uris: &mut Vec<String>,
-    is_root: bool,
 ) {
-    if !is_root && !tile_intersects(node, polygon) {
-        return;
-    }
     // Pre-1.0 tilesets (asset.version "0.0") use `content.url`; 1.0+ uses `content.uri`.
     if let Some(content) = node
         .get("content")
@@ -415,7 +410,7 @@ fn filter_node(
     if let Some(children) = node.get_mut("children").and_then(|c| c.as_array_mut()) {
         children.retain_mut(|child| {
             if tile_intersects(child, polygon) {
-                filter_node(child, base_doc_path, polygon, keep_uris, false);
+                filter_node(child, base_doc_path, polygon, keep_uris);
                 true
             } else {
                 false
@@ -431,7 +426,7 @@ pub fn filter_tileset(
     keep_uris: &mut Vec<String>,
 ) -> JsonValue {
     if let Some(root) = tileset.get_mut("root") {
-        filter_node(root, base_doc_path, polygon, keep_uris, true);
+        filter_node(root, base_doc_path, polygon, keep_uris);
     }
     tileset
 }
@@ -721,7 +716,7 @@ mod tests {
             id: id.to_string(),
             doc_filename: format!("nodes/{id}/3dNodeIndexDocument.json"),
             containing_doc: format!("nodepages/{}.json", id.parse::<u64>().map(|n| n / 64).unwrap_or(0)),
-            mbs: [lon, lat, 0.0, radius_m],
+            mbs: Some([lon, lat, 0.0, radius_m]),
             children: children.iter().map(|c| ChildRef { id: c.to_string() }).collect(),
         }
     }

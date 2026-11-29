@@ -5,7 +5,12 @@ on:
     branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
-  workflow_dispatch: # Allows manual triggering from the GitHub UI
+  workflow_dispatch:
+    inputs:
+      manchester:
+        description: Compare Manchester against the pre-fix revision and skip the live GPM sample
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -27,6 +32,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # Build the pre-push or PR base revision for the performance comparison.
 
       - name: Setup Rust Toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -74,7 +81,63 @@ jobs:
       - name: Run Unit Tests
         run: cargo test
 
+      - name: Set up Python for Zstandard ZIP verification
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+
       - name: Run Test Script
         run: |
           chmod +x tests/run_test.sh
           ./tests/run_test.sh
+
+      - name: Install Zstandard-capable bsdtar for benchmark verification
+        run: sudo apt-get install -y libarchive-tools
+
+      - name: Build previous clipper for comparison
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || (inputs.manchester && '396bfff02c14645081bffb202bc67b3b8ea5f464') || '' }}
+        run: |
+          if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then BASE_SHA=$(git rev-parse HEAD^); fi
+          mkdir "$RUNNER_TEMP/previous"
+          git archive "$BASE_SHA" | tar -x -C "$RUNNER_TEMP/previous"
+          cargo build --release --locked --manifest-path "$RUNNER_TEMP/previous/Cargo.toml" --target-dir "$RUNNER_TEMP/previous-target"
+          echo "Previous: $BASE_SHA; current: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Benchmark Okayama region pruning
+        run: |
+          mkdir -p "$RUNNER_TEMP/previous/examples"
+          cp examples/region_pruning.rs "$RUNNER_TEMP/previous/examples/"
+          cargo build --locked --release --example region_pruning --manifest-path "$RUNNER_TEMP/previous/Cargo.toml" --target-dir "$RUNNER_TEMP/previous-target"
+          cargo build --locked --release --example region_pruning
+          node tests/benchmark-region-pruning.mjs "$RUNNER_TEMP/previous-target/release/examples/region_pruning" target/release/examples/region_pruning
+
+      - name: Benchmark Manchester S3 fixture
+        env:
+          FIXTURE_URL: https://grid-partner-share.s3.amazonaws.com/mesh/fixtures/Manchester.3tz
+        run: |
+          archive="$RUNNER_TEMP/Manchester.3tz"
+          trap 'rm -f "$archive"' EXIT
+          curl --silent --show-error --fail --proto '=https' --max-time 300 "$FIXTURE_URL" -o "$archive"
+          node tests/benchmark-manchester.mjs "$archive" "$RUNNER_TEMP/previous-target/release/s3-3tz-clipper" target/release/s3-3tz-clipper | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Check hosted Maxar GPM sample (trusted builds only)
+        if: github.event_name != 'pull_request' && !inputs.manchester
+        env:
+          CESIUM_ION_TOKEN: ${{ secrets.CESIUM_ION_TOKEN }}
+        run: |
+          if [[ -z "$CESIUM_ION_TOKEN" ]]; then
+            echo 'Maxar GPM evaluation skipped: no CESIUM_ION_TOKEN configured.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            node tests/benchmark-gpm.mjs "$RUNNER_TEMP/previous-target/release/s3-3tz-clipper" target/release/s3-3tz-clipper
+          fi
+
+      - name: Prepare revision-pinned Paris splat fixture
+        run: node tests/fixtures/prepare-martyrs.mjs --large --output-dir "$RUNNER_TEMP/perf-fixtures"
+
+      - name: Benchmark Paris Gaussian-splat clipping
+        run: node tests/benchmark-martyrs.mjs "$RUNNER_TEMP/perf-fixtures/martyrs-4x.3tz" "$RUNNER_TEMP/previous-target/release/s3-3tz-clipper" target/release/s3-3tz-clipper 3080
