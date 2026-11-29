@@ -96,7 +96,7 @@ jobs:
 
       - name: Build previous clipper for comparison
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || (inputs.manchester && '396bfff02c14645081bffb202bc67b3b8ea5f464') || '' }}
         run: |
           if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then BASE_SHA=$(git rev-parse HEAD^); fi
           mkdir "$RUNNER_TEMP/previous"
@@ -116,15 +116,15 @@ jobs:
           cargo build --locked --release --example region_pruning
           node tests/benchmark-region-pruning.mjs "$RUNNER_TEMP/previous-target/release/examples/region_pruning" target/release/examples/region_pruning
 
-      - name: Benchmark Manchester ion archive 366425
+      - name: Benchmark Manchester S3 fixture
         if: github.event_name == 'workflow_dispatch' && inputs.manchester
         env:
-          CESIUM_ION_TOKEN: ${{ secrets.CESIUM_ION_TOKEN }}
+          FIXTURE_URL: ${{ secrets.MANCHESTER_FIXTURE_URL }}
         run: |
-          archive="$RUNNER_TEMP/manchester.zip"
+          : "${FIXTURE_URL:?Set MANCHESTER_FIXTURE_URL to a fresh presigned S3 GET URL}"
+          archive="$RUNNER_TEMP/Manchester.3tz"
           trap 'rm -f "$archive"' EXIT
-          curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' --max-time 300 \
-            --oauth2-bearer "$CESIUM_ION_TOKEN" https://api.cesium.com/v1/archives/366425/download -o "$archive"
+          curl --silent --show-error --fail --proto '=https' --max-time 300 "$FIXTURE_URL" -o "$archive"
           node tests/benchmark-manchester.mjs "$archive" "$RUNNER_TEMP/previous-target/release/s3-3tz-clipper" target/release/s3-3tz-clipper | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Check hosted Maxar GPM sample (trusted builds only)

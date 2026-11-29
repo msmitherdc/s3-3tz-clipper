@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { indexName, pack } from './fixtures/pack-3tz.mjs';
+import { indexName } from './fixtures/pack-3tz.mjs';
 
-const [zip, previous, current] = process.argv.slice(2).map(p => resolve(p));
-assert.ok(current, 'Usage: node tests/benchmark-manchester.mjs ION_EXPORT.zip PREVIOUS_BINARY CURRENT_BINARY');
+const [input, previous, current] = process.argv.slice(2).map(p => resolve(p));
+assert.ok(current, 'Usage: node tests/benchmark-manchester.mjs Manchester.3tz PREVIOUS_BINARY CURRENT_BINARY');
+assert.equal(createHash('sha256').update(readFileSync(input)).digest('hex'),
+  '8906009dc6bb54c81ac2120dd17136c547893afd8d8e79f47b6e9a9c3aa1e3da', 'Unexpected Manchester fixture');
 const polygon = fileURLToPath(new URL('./fixtures/manchester-nh-downtown.geojson', import.meta.url));
 const tmp = mkdtempSync(join(tmpdir(), 'manchester-'));
 const unpack = (file, dest) => {
@@ -15,17 +18,38 @@ const unpack = (file, dest) => {
   execFileSync('bsdtar', ['-xf', file, '-C', dest]);
 };
 const tiles = paths => paths.filter(p => /\.(glb|b3dm|i3dm|pnts|cmpt)$/i.test(p)).sort();
+function referencedTiles(tile, intersects = () => true) {
+  if (!intersects(tile.boundingVolume.region)) return [];
+  return [...(tile.content ? [tile.content.uri] : []),
+    ...(tile.children ?? []).flatMap(child => referencedTiles(child, intersects))];
+}
+
+function verifyIndex(archive, index, names) {
+  const entries = names.filter(p => p !== indexName).map(p => ({ p, hash: createHash('md5').update(p).digest() }));
+  entries.sort((a, b) => Number(a.hash.readBigUInt64LE(0) - b.hash.readBigUInt64LE(0)) ||
+    Number(a.hash.readBigUInt64LE(8) - b.hash.readBigUInt64LE(8)));
+  assert.equal(index.length, entries.length * 24);
+  for (const [i, { p, hash }] of entries.entries()) {
+    assert.deepEqual(index.subarray(i * 24, i * 24 + 16), hash);
+    const offset = Number(index.readBigUInt64LE(i * 24 + 16));
+    assert.equal(archive.readUInt32LE(offset), 0x04034b50);
+    assert.equal(archive.toString('utf8', offset + 30, offset + 30 + archive.readUInt16LE(offset + 26)), p);
+  }
+}
+
 try {
-  const src = join(tmp, 'src'), input = join(tmp, 'input.3tz'), output = join(tmp, 'output.3tz'), dest = join(tmp, 'out');
-  unpack(zip, src);
-  const roots = readdirSync(src, { recursive: true }).filter(p => /(^|\/)tileset\.json$/.test(p)).sort((a,b) => a.split('/').length - b.split('/').length);
-  assert.ok(roots.length && (!roots[1] || roots[0].split('/').length < roots[1].split('/').length), 'Expected one top-level tileset.json');
-  const root = dirname(join(src, roots[0]));
-  const files = readdirSync(root, { recursive: true }).filter(p => p !== indexName && statSync(join(root, p)).isFile());
-  assert.ok(files.reduce((s,p) => s + statSync(join(root,p)).size, 0) < 1024 ** 3, 'Export exceeds 1 GiB in-memory fixture limit');
-  writeFileSync(input, pack(files.map(p => [p, readFileSync(join(root, p))])));
+  const root = join(tmp, 'src'), output = join(tmp, 'output.3tz'), dest = join(tmp, 'out');
+  unpack(input, root);
+  const files = readdirSync(root, { recursive: true });
   const sourceTiles = tiles(files), elapsed = [[], []];
-  let selected;
+  const ring = JSON.parse(readFileSync(polygon)).coordinates[0];
+  const radians = axis => ring.map(point => point[axis] * Math.PI / 180);
+  const xs = radians(0), ys = radians(1);
+  const source = JSON.parse(readFileSync(join(root, 'tileset.json')));
+  // Both the clip and the fixture's regions are axis-aligned lon/lat rectangles.
+  const selected = referencedTiles(source.root, ([w,s,e,n]) => w <= Math.max(...xs) && e >= Math.min(...xs) &&
+    s <= Math.max(...ys) && n >= Math.min(...ys)).sort();
+  assert.ok(selected.length > 0 && selected.length < sourceTiles.length, 'Expected a selective downtown clip');
   for (let round = 0; round < 4; ++round) {
     for (const i of round % 2 ? [1, 0] : [0, 1]) {
       const start = performance.now();
@@ -34,10 +58,10 @@ try {
       unpack(output, dest);
       const outputFiles = readdirSync(dest, {recursive: true}).filter(p => statSync(join(dest,p)).isFile());
       const kept = tiles(outputFiles);
-      assert.ok(kept.length, 'No retained explicit tile payloads');
-      assert.ok(outputFiles.includes('tileset.json') && statSync(join(dest,indexName)).size === (outputFiles.length - 1) * 24, 'Missing root or invalid index size');
+      assert.deepEqual(kept, selected);
+      assert.deepEqual(referencedTiles(JSON.parse(readFileSync(join(dest, 'tileset.json'))).root).sort(), selected);
+      verifyIndex(readFileSync(output), readFileSync(join(dest, indexName)), outputFiles);
       for (const p of kept) assert.ok(readFileSync(join(root,p)).equals(readFileSync(join(dest,p))), `Changed tile: ${p}`);
-      if (selected) assert.deepEqual(kept, selected); else selected = kept;
       rmSync(dest, {recursive:true}); rmSync(output);
     }
   }

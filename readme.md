@@ -83,13 +83,14 @@ node tests/benchmark-region-pruning.mjs /path/to/previous/target/release/example
 
 A statewide clip exceeds ion's [25 km² Asset Depot limit](https://cesium.com/learn/ion/rest-api/#archive-clip-requirements). The [Manchester export request](tests/fixtures/manchester-nh-ion-request.json) selects about 21.8 km² around downtown from asset `96188` (© OpenStreetMap contributors). In ion **Clips → Create clip**, select Cesium OSM Buildings, choose **3D Tiles**, and set the rectangle west/south/east/north to `-71.491, 42.975, -71.435, 43.018` degrees. Alternatively, the JSON is a request body for `POST https://api.cesium.com/v1/archives` (radians, requires `archives:write`). Submit only once; it consumes clip quota. The read-only CI token is not used.
 
-Use the existing [archive 366425](https://api.cesium.com/v1/archives/366425/download) instead of creating another export. Select **manchester** on a manual CI run with an ion token authorized for `archives:read`, or download the completed ZIP privately and run locally:
+The indexed Zstandard fixture from ion archive `366425` is at `s3://grid-partner-share/mesh/fixtures/Manchester.3tz`. With read access, download it once:
 
 ```bash
-node tests/benchmark-manchester.mjs /path/to/manchester.zip /path/to/previous-clipper /path/to/current-clipper
+aws s3 cp s3://grid-partner-share/mesh/fixtures/Manchester.3tz Manchester.3tz
+node tests/benchmark-manchester.mjs Manchester.3tz /path/to/previous-clipper /path/to/current-clipper
 ```
 
-The runner packages the export as an indexed `.3tz`, clips the same [downtown polygon](tests/fixtures/manchester-nh-downtown.geojson) with both binaries, verifies identical retained tile paths and unchanged payload bytes, and reports median local clipping times. It does not publish the downloaded archive or outputs.
+The runner checks the SHA-256, then clips the unchanged archive to the same [downtown polygon](tests/fixtures/manchester-nh-downtown.geojson) with both binaries. It verifies identical retained tile paths and unchanged payload bytes. Median times measure local clipping, not the download or S3 range reads. For a manual CI run, set `MANCHESTER_FIXTURE_URL` to a fresh presigned HTTPS GET URL for this object and select **manchester**. No ion token or public bucket access is required.
 
 ### Optional hosted GPM payload check
 
