@@ -70,6 +70,15 @@ node tests/fixtures/prepare-martyrs.mjs --large
 node tests/benchmark-martyrs.mjs target/perf-fixtures/martyrs-4x.3tz /path/to/previous-clipper /path/to/current-clipper 3080
 ```
 
+CI also isolates spatial pruning with Project PLATEAU's [2025 Okayama City, Kita Ward LOD2 building tileset](https://assets.cms.plateau.reearth.io/assets/85/287c2c-3aef-4d97-873f-ce323360dfda/33100_okayama-shi_city_2025_citygml_1_op_bldg_3dtiles_33101_kita-ku_lod2/tileset.json). It downloads only the SHA-256-pinned manifest. A rectangle from (133.90° E, 34.65° N) to (133.93° E, 34.68° N) keeps 317 of its 6,155 region-bounded tiles. The [driver](examples/region_pruning.rs) times only the production tileset filter, including disposal of pruned branches, not JSON parsing, input cloning, payload reads, or ZIP writing. Each invocation verifies both the filtered manifest references and the fetch list against the expected selection. After warm-up, six alternating pairs of 20-filter batches are reported without a timing threshold.
+
+To reproduce, build the same driver against both revisions (copy it into the baseline's `examples/` first), then run:
+
+```bash
+cargo build --release --locked --example region_pruning
+node tests/benchmark-region-pruning.mjs /path/to/previous/target/release/examples/region_pruning target/release/examples/region_pruning
+```
+
 ## 💻 Usage
 
 ```text

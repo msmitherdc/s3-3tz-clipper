@@ -103,6 +103,14 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Benchmark Okayama region pruning
+        run: |
+          mkdir -p "$RUNNER_TEMP/previous/examples"
+          cp examples/region_pruning.rs "$RUNNER_TEMP/previous/examples/"
+          cargo build --locked --release --example region_pruning --manifest-path "$RUNNER_TEMP/previous/Cargo.toml" --target-dir "$RUNNER_TEMP/previous-target"
+          cargo build --locked --release --example region_pruning
+          node tests/benchmark-region-pruning.mjs "$RUNNER_TEMP/previous-target/release/examples/region_pruning" target/release/examples/region_pruning
+
       - name: Prepare revision-pinned Paris splat fixture
         run: node tests/fixtures/prepare-martyrs.mjs --large --output-dir "$RUNNER_TEMP/perf-fixtures"
 
