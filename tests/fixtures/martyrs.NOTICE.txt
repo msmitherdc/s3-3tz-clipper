@@ -1,0 +1,13 @@
+Martyrs, Paris - Gaussian splat 3D Tiles
+© its authors (attribution supplied by the publisher, graffkevin/isard-data).
+License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+You may share and adapt the data, including commercially. Retain attribution,
+link to the license, indicate modifications, and do not imply endorsement.
+
+Source: https://github.com/graffkevin/isard-data/tree/16930fb4bfad4acd668bb0cb4d79b59aa89692a5/splats/martyrs
+Publisher's credits and terms: https://github.com/graffkevin/isard-data/blob/16930fb4bfad4acd668bb0cb4d79b59aa89692a5/README.md
+Upstream converted the capture to 770 tiles with isard's splat-tiles, merged
+coarse levels of detail, and positioned it by hand. This fixture repackages
+the unmodified manifest and GLBs in a stored ZIP with a generated 3TZ index.
+No clipping, coordinate changes, or re-encoding were performed.

@@ -27,6 +27,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # Build the pre-push or PR base revision for the performance comparison.
 
       - name: Setup Rust Toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -83,3 +85,26 @@ jobs:
         run: |
           chmod +x tests/run_test.sh
           ./tests/run_test.sh
+
+      - name: Install Zstandard-capable bsdtar for benchmark verification
+        run: sudo apt-get install -y libarchive-tools
+
+      - name: Build previous clipper for comparison
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then BASE_SHA=$(git rev-parse HEAD^); fi
+          mkdir "$RUNNER_TEMP/previous"
+          git archive "$BASE_SHA" | tar -x -C "$RUNNER_TEMP/previous"
+          cargo build --release --locked --manifest-path "$RUNNER_TEMP/previous/Cargo.toml" --target-dir "$RUNNER_TEMP/previous-target"
+          echo "Previous: $BASE_SHA; current: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Prepare revision-pinned Paris splat fixture
+        run: node tests/fixtures/prepare-martyrs.mjs --output-dir "$RUNNER_TEMP/perf-fixtures"
+
+      - name: Benchmark Paris Gaussian-splat clipping
+        run: node tests/benchmark-martyrs.mjs "$RUNNER_TEMP/perf-fixtures/martyrs.3tz" "$RUNNER_TEMP/previous-target/release/s3-3tz-clipper" target/release/s3-3tz-clipper

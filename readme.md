@@ -57,6 +57,19 @@ cargo zigbuild --release --target x86_64-unknown-linux-gnu
 
 ---
 
+## Performance CI
+
+Each integration CI build clips the [Paris Martyrs Gaussian-splat dataset](https://github.com/graffkevin/isard-data/tree/16930fb4bfad4acd668bb0cb4d79b59aa89692a5/splats/martyrs) with the previous and current release binaries on the same runner. The baseline is the PR base, the pre-push commit on `main`, or the first parent for a manual run. The [fixture notice](tests/fixtures/martyrs.NOTICE.txt) records attribution and repackaging terms.
+
+The benchmark uses a local indexed `.3tz`, a fixed Paris polygon and 20 workers. Its box bounds are kept conservatively, so it measures full-archive clipping throughput, not spatial rejection or S3 latency. After one warm-up per binary, CI reports three alternating measurements and the median in the Actions summary. The dataset download and output checks are outside the timed interval. Timing is report-only; missing or changed GLBs, broken manifest references, or an unreadable archive fail the build.
+
+To reproduce with Node 24, `unzip`, and a Zstandard-capable `bsdtar` on `PATH`:
+
+```bash
+node tests/fixtures/prepare-martyrs.mjs
+node tests/benchmark-martyrs.mjs target/perf-fixtures/martyrs.3tz /path/to/previous-clipper /path/to/current-clipper
+```
+
 ## 💻 Usage
 
 ```text
