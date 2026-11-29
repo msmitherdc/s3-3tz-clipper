@@ -74,6 +74,11 @@ jobs:
       - name: Run Unit Tests
         run: cargo test
 
+      - name: Set up Python for Zstandard ZIP verification
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+
       - name: Run Test Script
         run: |
           chmod +x tests/run_test.sh

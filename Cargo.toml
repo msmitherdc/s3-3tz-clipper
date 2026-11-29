@@ -37,6 +37,8 @@ indicatif = "0.18"
 s2 = "0.2"
 md5 = "0.8"
 crc32fast = "1.3"
+same-file = "1"
+tempfile = "3"
 # `zlib-rs` is the high-performance zlib-ng port; without it flate2 falls back to the slower
 # miniz_oxide backend. This was previously enabled only as a side effect of the `zip` crate's
 # default features - declared explicitly here so trimming those (below) can't silently
