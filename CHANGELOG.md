@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.2](https://github.com/msmitherdc/s3-3tz-clipper/compare/v1.1.1...v1.1.2) - 2026-12-24
+
+### Other
+
+- Merge pull request #61 from msmitherdc/dependabot/cargo/rustls-0.23.47
+- Merge pull request #60 from msmitherdc/dependabot/cargo/zip-9.9.0
+- Merge pull request #59 from msmitherdc/dependabot/cargo/geo-0.34.0
+- *(deps)* Bump geo from 0.33.1 to 0.34.0
+
 ## [1.1.1](https://github.com/msmitherdc/s3-3tz-clipper/compare/v1.1.0...v1.1.1) - 2026-11-29
 
 ### Fixed

@@ -2231,7 +2231,7 @@ dependencies = [
 
 [[package]]
 name = "s3-3tz-clipper"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "aws-config",
  "aws-sdk-s3",
